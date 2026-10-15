@@ -4,19 +4,101 @@ const MM_PER_IN = 25.4;
 const PX_PER_IN = 96;                 // CSS px 기준
 const A4_IN = { w: 210 / MM_PER_IN, h: 297 / MM_PER_IN };
 const MAX_PAGE_IN = 200;              // PDF 한 페이지 최대 크기(14400pt) 근처로 제한
+const MAX_FRAME_DEPTH = 10;
 const busyTabs = new Set();
 
 async function getSettings() {
   return chrome.storage.sync.get(ECP_DEFAULTS);
 }
 
+function sendToFrame(tabId, frameId, msg) {
+  return chrome.tabs.sendMessage(tabId, msg, { frameId });
+}
+
+async function getFrames(tabId) {
+  return (await chrome.webNavigation.getAllFrames({ tabId }).catch(() => null)) || [];
+}
+
+// 모든 프레임에 content.js 주입. 주입이 막힌 하위 프레임(about:blank, data: 등)은 건너뜀
 async function startSelection(tabId) {
-  await chrome.scripting.executeScript({ target: { tabId }, files: ['content.js'] });
-  await chrome.tabs.sendMessage(tabId, { type: 'ecp-start' });
+  const frames = await getFrames(tabId);
+  const ids = frames.length ? frames.map((f) => f.frameId) : [0];
+  const results = await Promise.allSettled(ids.map((frameId) =>
+    chrome.scripting.executeScript({ target: { tabId, frameIds: [frameId] }, files: ['content.js'] })));
+  const top = results[ids.indexOf(0)];
+  if (!top || top.status !== 'fulfilled') throw top?.reason || new Error('이 페이지에는 주입할 수 없습니다.');
+  const injected = ids.filter((_, i) => results[i].status === 'fulfilled');
+  await Promise.allSettled(injected.map((frameId) => sendToFrame(tabId, frameId, { type: 'ecp-start' })));
+}
+
+// 선택한 프레임에서 최상위 프레임까지의 경로 (안쪽 → 바깥쪽)
+async function frameChain(tabId, frameId) {
+  const frames = await getFrames(tabId);
+  const parentOf = new Map(frames.map((f) => [f.frameId, f.parentFrameId]));
+  const chain = [frameId];
+  for (let id = frameId; id !== 0;) {
+    if (!parentOf.has(id) || chain.length > MAX_FRAME_DEPTH) throw new Error('프레임 구조를 읽지 못했습니다.');
+    id = parentOf.get(id);
+    chain.push(id);
+  }
+  return chain;
+}
+
+// iframe 요소를 고른 경우 그 안쪽 문서 전체를 대상으로 삼음 (화면을 꽉 채운 iframe이 또 있으면 계속 내려감)
+async function resolvePick(tabId, frameId, childFrameId) {
+  for (let i = 0; childFrameId != null && i < MAX_FRAME_DEPTH; i++) {
+    const res = await sendToFrame(tabId, childFrameId, { type: 'ecp-pick-root' }).catch(() => null);
+    if (!res?.ok) break;            // 안쪽에 스크립트가 없으면 iframe 요소 자체를 캡처
+    frameId = childFrameId;
+    childFrameId = res.descend ?? null;
+  }
+  return frameId;
+}
+
+// 안쪽 프레임의 크기를 바깥 프레임의 iframe 요소에 차례로 적용
+async function liftThroughFrames(tabId, chain, size) {
+  let outer = size;
+  for (let pass = 0; pass < 3; pass++) {
+    outer = size;
+    for (let i = 1; i < chain.length; i++) {
+      const res = await sendToFrame(tabId, chain[i], {
+        type: 'ecp-prepare-frame', childFrameId: chain[i - 1], width: outer.width, height: outer.height
+      });
+      if (!res?.ok) throw new Error(res?.error || '바깥 프레임을 준비하지 못했습니다.');
+      outer = res;
+    }
+    if (chain.length === 1) break;
+    // iframe 크기가 바뀌면 안쪽 내용(vh 단위 등)이 다시 배치될 수 있으므로 재측정
+    const m = await sendToFrame(tabId, chain[0], { type: 'ecp-measure' }).catch(() => null);
+    if (!m?.ok || (Math.abs(m.width - size.width) <= 1 && Math.abs(m.height - size.height) <= 1)) break;
+    size = m;
+  }
+  return outer;
 }
 
 function dbg(target, method, params = {}) {
   return chrome.debugger.sendCommand(target, method, params);
+}
+
+// 다른 사이트의 iframe(별도 프로세스)에도 화면용 미디어 적용 (가능한 경우에만)
+async function emulateScreenInSubframes(tabId) {
+  const pending = [];
+  const onEvent = (source, method, params) => {
+    if (source.tabId !== tabId || method !== 'Target.attachedToTarget') return;
+    const session = { tabId, sessionId: params.sessionId };
+    pending.push(dbg(session, 'Emulation.setEmulatedMedia', { media: 'screen' }).catch(() => {}));
+    pending.push(dbg(session, 'Target.setAutoAttach', { autoAttach: true, waitForDebuggerOnStart: false, flatten: true }).catch(() => {}));
+  };
+  chrome.debugger.onEvent.addListener(onEvent);
+  try {
+    await dbg({ tabId }, 'Target.setAutoAttach', { autoAttach: true, waitForDebuggerOnStart: false, flatten: true });
+    await new Promise((r) => setTimeout(r, 200));
+    await Promise.all(pending);
+  } catch {
+    // 지원하지 않는 크롬 버전이면 무시
+  } finally {
+    chrome.debugger.onEvent.removeListener(onEvent);
+  }
 }
 
 function buildPrintParams(s, { width, height }) {
@@ -69,29 +151,38 @@ function makeFilename(title, label) {
   return `${name}_${stamp}.pdf`;
 }
 
-function toast(tabId, text, kind) {
-  chrome.tabs.sendMessage(tabId, { type: 'ecp-toast', text, kind }).catch(() => {});
+// 알림은 항상 최상위 프레임에 표시
+function toast(tabId, text, kind, ms) {
+  sendToFrame(tabId, 0, { type: 'ecp-toast', text, kind, ms }).catch(() => {});
 }
 
-async function capture(tab) {
+async function capture(tab, pickedFrameId, childFrameId) {
   const tabId = tab.id;
   if (busyTabs.has(tabId)) return;
   busyTabs.add(tabId);
+  toast(tabId, 'PDF 만드는 중…', 'info', 0);
 
   const target = { tabId };
   const s = await getSettings();
   let attached = false, prepared = false, result;
 
   try {
+    const frameId = await resolvePick(tabId, pickedFrameId, childFrameId);
+    const chain = await frameChain(tabId, frameId);
+
     await chrome.debugger.attach(target, '1.3');
     attached = true;
-    if (s.screenMedia) await dbg(target, 'Emulation.setEmulatedMedia', { media: 'screen' });
+    if (s.screenMedia) {
+      await dbg(target, 'Emulation.setEmulatedMedia', { media: 'screen' });
+      if (chain.length > 1) await emulateScreenInSubframes(tabId);
+    }
 
     prepared = true;
-    const info = await chrome.tabs.sendMessage(tabId, { type: 'ecp-prepare', settings: s });
+    const info = await sendToFrame(tabId, frameId, { type: 'ecp-prepare', settings: s });
     if (!info || !info.ok) throw new Error(info?.error || '요소를 준비하지 못했습니다.');
+    const size = await liftThroughFrames(tabId, chain, info);
 
-    const { params, note } = buildPrintParams(s, info);
+    const { params, note } = buildPrintParams(s, size);
     const { data } = await dbg(target, 'Page.printToPDF', params);
 
     await chrome.downloads.download({
@@ -104,6 +195,7 @@ async function capture(tab) {
   } catch (e) {
     result = { text: 'PDF 저장 실패: ' + (e?.message || String(e)), kind: 'error' };
   } finally {
+    // frameId 없이 보내면 탭의 모든 프레임에 전달됨
     if (prepared) await chrome.tabs.sendMessage(tabId, { type: 'ecp-cleanup' }).catch(() => {});
     if (attached) {
       await dbg(target, 'Emulation.setEmulatedMedia', { media: '' }).catch(() => {});
@@ -115,14 +207,47 @@ async function capture(tab) {
 }
 
 chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
-  if (msg.type === 'ecp-start-from-popup') {
-    startSelection(msg.tabId)
-      .then(() => sendResponse({ ok: true }))
-      .catch((e) => sendResponse({ ok: false, error: e?.message || String(e) }));
-    return true;
-  }
-  if (msg.type === 'ecp-capture' && sender.tab) {
-    capture(sender.tab);
+  const tabId = sender.tab?.id;
+  switch (msg.type) {
+    case 'ecp-start-from-popup':
+      startSelection(msg.tabId)
+        .then(() => sendResponse({ ok: true }))
+        .catch((e) => sendResponse({ ok: false, error: e?.message || String(e) }));
+      return true;
+
+    case 'ecp-capture':
+      if (tabId != null) capture(sender.tab, sender.frameId ?? 0, msg.childFrameId ?? null);
+      break;
+
+    case 'ecp-whoami':
+      sendResponse({ frameId: sender.frameId });
+      break;
+
+    // 선택 중 프레임 간 상태 공유 (활성 프레임 전환, 키 입력 전달, 취소)
+    case 'ecp-broadcast':
+      if (tabId != null) chrome.tabs.sendMessage(tabId, msg.payload).catch(() => {});
+      break;
+
+    // ↑로 프레임 문서 맨 위를 넘어가면 바깥 프레임의 iframe 요소를 선택
+    case 'ecp-escalate':
+      if (tabId != null && sender.frameId) {
+        chrome.webNavigation.getFrame({ tabId, frameId: sender.frameId }).then((f) => {
+          if (f && f.parentFrameId >= 0) {
+            return sendToFrame(tabId, f.parentFrameId, { type: 'ecp-focus-frame-el', childFrameId: sender.frameId });
+          }
+        }).catch(() => {});
+      }
+      break;
+
+    // ↓로 iframe 요소 안쪽 문서로 들어감
+    case 'ecp-descend':
+      if (tabId != null) {
+        sendToFrame(tabId, msg.childFrameId, { type: 'ecp-focus-root' })
+          .then((r) => sendResponse({ ok: !!r?.ok }))
+          .catch(() => sendResponse({ ok: false }));
+        return true;
+      }
+      break;
   }
 });
 

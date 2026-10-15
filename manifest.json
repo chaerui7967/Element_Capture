@@ -1,9 +1,10 @@
 {
   "manifest_version": 3,
   "name": "PDF 캡처",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "description": "웹페이지에서 클릭한 요소(컨테이너)만 PDF로 저장합니다.",
-  "permissions": ["activeTab", "scripting", "debugger", "storage", "downloads"],
+  "permissions": ["activeTab", "scripting", "debugger", "storage", "downloads", "webNavigation"],
+  "host_permissions": ["<all_urls>"],
   "background": { "service_worker": "background.js" },
   "action": {
     "default_title": "요소 PDF 캡처",
