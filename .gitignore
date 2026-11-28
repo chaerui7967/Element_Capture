@@ -106,3 +106,5 @@ $RECYCLE.BIN/
 *.lnk
 
 # End of https://www.toptal.com/developers/gitignore/api/java,visualstudiocode,windows,macos
+# 배포용 패키지
+dist/
