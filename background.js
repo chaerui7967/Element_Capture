@@ -29,6 +29,12 @@ async function startSelection(tabId) {
   if (!top || top.status !== 'fulfilled') throw top?.reason || new Error('이 페이지에는 주입할 수 없습니다.');
   const injected = ids.filter((_, i) => results[i].status === 'fulfilled');
   await Promise.allSettled(injected.map((frameId) => sendToFrame(tabId, frameId, { type: 'ecp-start' })));
+
+  // 권한이 없어 웹페이지 iframe 안쪽에 못 들어간 경우 안내 (iframe 요소 자체는 여전히 캡처 가능)
+  const blocked = frames.some((f, i) => results[i].status !== 'fulfilled' && /^https?:/.test(f.url));
+  if (blocked && !(await chrome.permissions.contains({ origins: ['<all_urls>'] }))) {
+    toast(tabId, '다른 사이트 iframe 안쪽 요소를 고르려면 팝업에서 "다른 사이트 iframe 안쪽도 선택"을 켜세요.', 'info', 6000);
+  }
 }
 
 // 선택한 프레임에서 최상위 프레임까지의 경로 (안쪽 → 바깥쪽)

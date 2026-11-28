@@ -67,5 +67,6 @@ button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 button:disabled { opacity: .6; cursor: default; }
 .error { color: var(--danger); margin: 8px 0 0; min-height: 0; }
 .error:empty { display: none; }
+.note { color: var(--muted); font-size: 11.5px; margin: 0 0 0 22px; }
 .foot { color: var(--muted); font-size: 11.5px; margin: 10px 0 0; }
 kbd { font: inherit; padding: 0 4px; border: 1px solid var(--line); border-radius: 3px; background: #f8fafc; }

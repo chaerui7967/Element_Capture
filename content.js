@@ -390,7 +390,7 @@
   function showToast(text, kind = 'info', ms = 3500) {
     hideToast();
     const host = document.createElement('div');
-    host.style.cssText = 'all:initial;position:fixed;right:16px;bottom:16px;z-index:2147483647;';
+    host.style.cssText = 'all:initial;position:fixed;right:16px;bottom:16px;z-index:2147483647;pointer-events:none;';
     const root = host.attachShadow({ mode: 'open' });
     const colors = { info: '#0f172a', ok: '#15803d', error: '#b91c1c' };
     root.innerHTML = `<div style="background:${colors[kind] || colors.info};color:#fff;padding:10px 14px;border-radius:6px;

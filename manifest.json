@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "요소 PDF 캡처",
-  "version": "1.1.0",
+  "version": "1.2.0",
   "description": "웹페이지에서 클릭한 요소(컨테이너)만 PDF로 저장합니다.",
   "icons": {
     "16": "icons/icon16.png",
@@ -17,7 +17,7 @@
     "downloads",
     "webNavigation"
   ],
-  "host_permissions": [
+  "optional_host_permissions": [
     "<all_urls>"
   ],
   "background": {

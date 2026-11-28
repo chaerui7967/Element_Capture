@@ -39,8 +39,22 @@ async function start() {
   }
 }
 
+// 다른 도메인 iframe 안쪽에 스크립트를 넣으려면 모든 사이트 권한이 필요 (선택 권한)
+const ALL_SITES = { origins: ['<all_urls>'] };
+
+async function onFrameAccessChange(e) {
+  e.stopPropagation();  // 설정 저장 대상 아님
+  const box = e.target;
+  // request는 사용자 클릭 직후에 바로 호출해야 함 (앞에 await 금지)
+  const op = box.checked ? chrome.permissions.request(ALL_SITES) : chrome.permissions.remove(ALL_SITES);
+  await op.catch(() => {});
+  box.checked = await chrome.permissions.contains(ALL_SITES);
+}
+
 document.addEventListener('DOMContentLoaded', async () => {
   render(await chrome.storage.sync.get(ECP_DEFAULTS));
+  $('frameAccess').checked = await chrome.permissions.contains(ALL_SITES);
+  $('frameAccess').addEventListener('change', onFrameAccessChange);
   document.body.addEventListener('change', save);
   $('start').addEventListener('click', start);
 });
