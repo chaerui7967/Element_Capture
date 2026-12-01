@@ -62,13 +62,14 @@ async function resolvePick(tabId, frameId, childFrameId) {
 }
 
 // 안쪽 프레임의 크기를 바깥 프레임의 iframe 요소에 차례로 적용
-async function liftThroughFrames(tabId, chain, size) {
+async function liftThroughFrames(tabId, chain, size, s) {
   let outer = size;
   for (let pass = 0; pass < 3; pass++) {
     outer = size;
     for (let i = 1; i < chain.length; i++) {
       const res = await sendToFrame(tabId, chain[i], {
-        type: 'ecp-prepare-frame', childFrameId: chain[i - 1], width: outer.width, height: outer.height
+        type: 'ecp-prepare-frame', childFrameId: chain[i - 1], width: outer.width, height: outer.height,
+        screenMedia: !!s.screenMedia, marginMm: s.marginMm
       });
       if (!res?.ok) throw new Error(res?.error || '바깥 프레임을 준비하지 못했습니다.');
       outer = res;
@@ -148,13 +149,13 @@ function buildPrintParams(s, { width, height }) {
   };
 }
 
-function makeFilename(title, label) {
+function makeFilename(title) {
   const clean = (str) => (str || '').replace(/[\\/:*?"<>|\u0000-\u001f]/g, '_').replace(/\s+/g, ' ').trim();
   const d = new Date();
   const p = (n) => String(n).padStart(2, '0');
   const stamp = `${d.getFullYear()}${p(d.getMonth() + 1)}${p(d.getDate())}-${p(d.getHours())}${p(d.getMinutes())}${p(d.getSeconds())}`;
-  const name = clean(title).slice(0, 60) || clean(label).slice(0, 40) || 'capture';
-  return `${name}_${stamp}.pdf`;
+  const name = clean(title).slice(0, 60) || 'capture';
+  return `${name}_${stamp}`;
 }
 
 // 알림은 항상 최상위 프레임에 표시
@@ -171,10 +172,20 @@ async function capture(tab, pickedFrameId, childFrameId) {
   const target = { tabId };
   const s = await getSettings();
   let attached = false, prepared = false, result;
+  const base = makeFilename(tab.title);
+  // 문제 진단용 로그 (설정에서 켰을 때만 저장. 글자 내용은 넣지 않음)
+  const log = {
+    extension: chrome.runtime.getManifest().version,
+    browser: navigator.userAgent,
+    time: new Date().toISOString(),
+    page: (() => { try { const u = new URL(tab.url); return u.origin + u.pathname; } catch { return ''; } })(),
+    settings: s
+  };
 
   try {
     const frameId = await resolvePick(tabId, pickedFrameId, childFrameId);
     const chain = await frameChain(tabId, frameId);
+    Object.assign(log, { pickedFrameId, childFrameId, frameId, chain });
 
     await chrome.debugger.attach(target, '1.3');
     attached = true;
@@ -186,20 +197,24 @@ async function capture(tab, pickedFrameId, childFrameId) {
     prepared = true;
     const info = await sendToFrame(tabId, frameId, { type: 'ecp-prepare', settings: s });
     if (!info || !info.ok) throw new Error(info?.error || '요소를 준비하지 못했습니다.');
-    const size = await liftThroughFrames(tabId, chain, info);
+    log.element = { label: info.label, width: info.width, height: info.height, layout: info.debug };
+    const size = await liftThroughFrames(tabId, chain, info, s);
+    log.size = size;
 
     const { params, note } = buildPrintParams(s, size);
+    log.printParams = { ...params, transferMode: undefined };
     const { data } = await dbg(target, 'Page.printToPDF', params);
 
     await chrome.downloads.download({
       url: 'data:application/pdf;base64,' + data,
-      filename: makeFilename(tab.title, info.label),
+      filename: base + '.pdf',
       saveAs: !!s.saveAs,
       conflictAction: 'uniquify'
     });
     result = { text: 'PDF를 저장했습니다' + (note ? ` (${note})` : ''), kind: 'ok' };
   } catch (e) {
     result = { text: 'PDF 저장 실패: ' + (e?.message || String(e)), kind: 'error' };
+    log.error = e?.stack || e?.message || String(e);
   } finally {
     // frameId 없이 보내면 탭의 모든 프레임에 전달됨
     if (prepared) await chrome.tabs.sendMessage(tabId, { type: 'ecp-cleanup' }).catch(() => {});
@@ -208,6 +223,15 @@ async function capture(tab, pickedFrameId, childFrameId) {
       await chrome.debugger.detach(target).catch(() => {});
     }
     busyTabs.delete(tabId);
+  }
+  if (s.debugLog) {
+    await chrome.downloads.download({
+      url: 'data:application/json;charset=utf-8,' + encodeURIComponent(JSON.stringify(log, null, 1)),
+      filename: base + '.log.json',
+      saveAs: false,
+      conflictAction: 'uniquify'
+    }).catch(() => {});
+    result.text += ' · 진단 로그도 저장했습니다';
   }
   toast(tabId, result.text, result.kind);
 }

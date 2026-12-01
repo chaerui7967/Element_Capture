@@ -7,5 +7,6 @@ const ECP_DEFAULTS = {
   printBackground: true,  // 배경색/배경 이미지 포함
   screenMedia: true,      // 사이트의 인쇄용 CSS 대신 화면 그대로 출력
   expandScroll: true,     // 선택한 요소의 내부 스크롤을 펼쳐서 전체 내용 출력
-  saveAs: false           // 저장할 때마다 위치 묻기
+  saveAs: false,          // 저장할 때마다 위치 묻기
+  debugLog: false         // PDF와 함께 문제 진단용 로그(.log.json) 저장
 };

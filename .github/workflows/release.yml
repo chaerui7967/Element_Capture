@@ -1,0 +1,39 @@
+name: Release
+
+# v1.2.3 형식의 태그를 push하면 스토어 업로드용 zip을 만들어 GitHub Release에 올립니다.
+on:
+  push:
+    tags:
+      - 'v*'
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: 태그와 manifest 버전 확인
+        run: |
+          version=$(python -c "import json; print(json.load(open('manifest.json', encoding='utf-8'))['version'])")
+          if [ "v$version" != "$GITHUB_REF_NAME" ]; then
+            echo "::error::태그($GITHUB_REF_NAME)와 manifest.json 버전(v$version)이 다릅니다."
+            exit 1
+          fi
+
+      - name: 스토어용 zip 만들기
+        run: python package.py
+
+      - name: Release 만들기
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" dist/*.zip \
+            --title "$GITHUB_REF_NAME" \
+            --generate-notes

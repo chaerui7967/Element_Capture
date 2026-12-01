@@ -1,5 +1,5 @@
 const $ = (id) => document.getElementById(id);
-const CHECKS = ['fitWidth', 'printBackground', 'screenMedia', 'expandScroll', 'saveAs'];
+const CHECKS = ['fitWidth', 'printBackground', 'screenMedia', 'expandScroll', 'saveAs', 'debugLog'];
 
 function readForm() {
   const s = {

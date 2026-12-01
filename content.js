@@ -5,6 +5,9 @@
   const A_TARGET = 'data-ecp-target';
   const A_ANC = 'data-ecp-anc';
   const A_HIDE = 'data-ecp-hide';
+  const A_SY = 'data-ecp-sy';       // 대상 안쪽의 세로 스크롤 영역
+  const A_SX = 'data-ecp-sx';       // 대상 안쪽의 가로 스크롤 영역
+  const A_GROW = 'data-ecp-grow';   // 스크롤 영역과 대상 사이의 고정 높이 래퍼
   const ACCENT = '#2563eb';
   const IS_TOP = window === window.top;
   const TOKEN = Math.random().toString(36).slice(2);
@@ -265,17 +268,58 @@
   function unmark() {
     styleEl?.remove();
     styleEl = null;
-    for (const a of [A_TARGET, A_ANC, A_HIDE]) {
+    for (const a of [A_TARGET, A_ANC, A_HIDE, A_SY, A_SX, A_GROW]) {
       document.querySelectorAll(`[${a}]`).forEach((n) => n.removeAttribute(a));
     }
   }
 
+  // 반응형 미디어 쿼리를 지금 화면 기준 결과로 고정.
+  // PDF는 창 폭이 아니라 용지 폭으로 다시 배치되므로, 그대로 두면 다른 레이아웃(칸 폭 등)이 적용됨
+  let frozenMedia = null;
+  let pageMarginMm = 0;
+  const SIZE_QUERY = /(width|height|aspect-ratio|orientation)/;
+
+  function freezeMedia(screenMedia) {
+    if (frozenMedia) return;
+    frozenMedia = [];
+    const freeze = (media) => {
+      const text = media.mediaText;
+      if (!text || !SIZE_QUERY.test(text)) return;
+      if (!screenMedia && /print/.test(text)) return;
+      const matches = window.matchMedia(text).matches;
+      frozenMedia.push([media, text]);
+      media.mediaText = matches ? 'all' : 'not all';
+    };
+    const walk = (rules) => {
+      for (const r of rules) {
+        if (r instanceof CSSMediaRule) freeze(r.media);
+        if (r.cssRules) walk(r.cssRules);
+      }
+    };
+    for (const sheet of document.styleSheets) {
+      try { if (sheet.media) freeze(sheet.media); } catch {}
+      try { walk(sheet.cssRules); } catch {}   // 다른 출처 스타일시트는 읽을 수 없음
+    }
+  }
+
+  function unfreezeMedia() {
+    for (const [media, text] of frozenMedia || []) {
+      try { media.mediaText = text; } catch {}
+    }
+    frozenMedia = null;
+  }
+
   // 대상 → 조상 경로만 남기고 형제는 숨김
-  function isolate(el, targetCss) {
+  function isolate(el, targetCss, inner = null) {
     unmark();
     if (!savedScroll) savedScroll = { x: window.scrollX, y: window.scrollY };
 
     el.setAttribute(A_TARGET, '');
+    if (inner) {
+      inner.ys.forEach((n) => n.setAttribute(A_SY, ''));
+      inner.xs.forEach((n) => n.setAttribute(A_SX, ''));
+      inner.grow.forEach((n) => n.setAttribute(A_GROW, ''));
+    }
     for (let node = el; node.parentElement; node = node.parentElement) {
       const parent = node.parentElement;
       parent.setAttribute(A_ANC, '');
@@ -285,10 +329,19 @@
     }
 
     const tableParts = 'table,thead,tbody,tfoot,tr';
+    // 사이트의 !important 규칙(예: Vuetify `.overflow-auto`)보다 우선하도록
+    // 아무것도 안 걸리는 id 선택자를 붙여 우선순위를 높임
+    const B = ':not(#__ecp_none__):not(#__ecp_none2__)';
     styleEl = document.createElement('style');
+    // 사이트의 @page 여백(인쇄 버튼용 CSS 등)이 확장 프로그램 여백 설정을 덮어쓰지 않도록
+    const pm = `margin: ${pageMarginMm}mm !important;`;
     styleEl.textContent = `
-      [${A_HIDE}] { display: none !important; }
-      [${A_ANC}] {
+      @page { ${pm} }
+      @page :first { ${pm} }
+      @page :left { ${pm} }
+      @page :right { ${pm} }
+      [${A_HIDE}]${B} { display: none !important; }
+      [${A_ANC}]${B} {
         position: static !important; margin: 0 !important; padding: 0 !important; border: 0 !important;
         width: auto !important; min-width: 0 !important; max-width: none !important;
         height: auto !important; min-height: 0 !important; max-height: none !important;
@@ -297,16 +350,21 @@
         opacity: 1 !important; clip-path: none !important; contain: none !important;
         columns: auto !important; translate: none !important; scale: none !important;
       }
-      [${A_ANC}]:not(${tableParts}) { display: block !important; }
-      html[${A_ANC}], body[${A_ANC}] { background: #fff !important; }
-      ${IS_TOP ? '' : `html[${A_ANC}] { overflow: hidden !important; }`}
-      [${A_TARGET}] {
+      [${A_ANC}]:not(${tableParts})${B} { display: block !important; }
+      html[${A_ANC}]${B}, body[${A_ANC}]${B} { background: #fff !important; }
+      ${IS_TOP ? '' : `html[${A_ANC}]${B} { overflow: hidden !important; }`}
+      [${A_TARGET}]${B} {
         position: relative !important; inset: auto !important; margin: 0 !important; float: none !important;
         min-width: 0 !important; max-width: none !important;
         transform: none !important; translate: none !important; scale: none !important;
         flex: none !important; opacity: 1 !important; visibility: visible !important;
         ${targetCss}
       }
+      [${A_SY}]${B}, [${A_GROW}]${B} {
+        height: auto !important; max-height: none !important; overflow: visible !important;
+        flex-basis: auto !important; flex-shrink: 0 !important;
+      }
+      [${A_SX}]${B} { overflow: visible !important; max-width: none !important; }
       [${A_TARGET}], [${A_TARGET}] * { content-visibility: visible !important; }
       [${A_TARGET}] img, [${A_TARGET}] tr, [${A_TARGET}] figure { break-inside: avoid; }
     `;
@@ -314,9 +372,42 @@
     window.scrollTo(0, 0);
   }
 
-  function measureHeight(el) {
+  let pickedExpand = false;
+
+  function measureHeight(el, expanded = false) {
     const r = el.getBoundingClientRect();
-    return Math.ceil(Math.max(el instanceof HTMLElement ? el.offsetHeight : r.height, r.height));
+    return Math.ceil(Math.max(el instanceof HTMLElement ? el.offsetHeight : r.height, r.height,
+      expanded ? el.scrollHeight || 0 : 0));
+  }
+
+  // 대상 안쪽에서 스스로 스크롤되는 영역(세로·가로)과, 그 영역을 가두는 고정 높이 래퍼를 찾음
+  function findInnerScrollers(el) {
+    const ys = [], xs = [], grow = new Set();
+    const scrolls = (v) => v === 'auto' || v === 'scroll' || v === 'overlay';
+    for (const n of el.querySelectorAll('*')) {
+      if (!(n instanceof HTMLElement) || !n.offsetParent && getComputedStyle(n).position !== 'fixed') continue;
+      if (n.scrollHeight <= n.clientHeight + 1 && n.scrollWidth <= n.clientWidth + 1) continue;
+      const cs = getComputedStyle(n);
+      const y = scrolls(cs.overflowY) && n.scrollHeight > n.clientHeight + 1;
+      const x = scrolls(cs.overflowX) && n.scrollWidth > n.clientWidth + 1;
+      if (y) {
+        ys.push(n);
+        for (let p = n.parentElement; p && p !== el; p = p.parentElement) grow.add(p);
+      }
+      if (x) xs.push(n);
+    }
+    return { ys, xs, grow: [...grow] };
+  }
+
+  // 펼친 뒤 실제로 내용이 차지하는 오른쪽 끝 (가로로 넘친 표 등)
+  function contentWidth(el) {
+    const left = el.getBoundingClientRect().left;
+    let right = el.scrollWidth || 0;
+    for (const n of el.querySelectorAll('[' + A_SX + '], [' + A_SX + '] *')) {
+      const r = n.getBoundingClientRect();
+      if (r.width) right = Math.max(right, r.right - left);
+    }
+    return Math.ceil(right);
   }
 
   // 선택한 요소가 있는 프레임
@@ -324,39 +415,103 @@
     const el = picked;
     if (!el || !el.isConnected) throw new Error('선택한 요소가 페이지에서 사라졌습니다. 다시 선택하세요.');
     hideToast();
+    pageMarginMm = Math.max(0, Number(settings.marginMm) || 0);
+    freezeMedia(settings.screenMedia);
 
     const cs = getComputedStyle(el);
     const isHtml = el instanceof HTMLElement;
     const rect = el.getBoundingClientRect();
-    const width = Math.ceil(isHtml ? el.offsetWidth : rect.width) || Math.ceil(rect.width);
+    const baseWidth = Math.ceil(isHtml ? el.offsetWidth : rect.width) || Math.ceil(rect.width);
     const fixedHeight = Math.ceil(isHtml ? el.offsetHeight : rect.height);
     const scrollable = isHtml && el.scrollHeight > el.clientHeight + 1 &&
       /(auto|scroll|hidden)/.test(cs.overflowY);
-    const expand = settings.expandScroll && (scrollable || el === document.body);
+    const inner = settings.expandScroll && isHtml ? findInnerScrollers(el) : null;
+    const hasInner = !!inner && (inner.ys.length > 0 || inner.xs.length > 0);
+    const expand = settings.expandScroll && (scrollable || el === document.body || hasInner);
     const bg = effectiveBackground(el);
     const needBg = isTransparent(cs.backgroundColor);
 
-    isolate(el, `
-      box-sizing: border-box !important; width: ${width}px !important;
+    const targetCss = (w) => `
+      box-sizing: border-box !important; width: ${w}px !important;
       ${expand
-        ? `height: auto !important; max-height: none !important; min-height: ${fixedHeight}px !important; overflow: visible !important;`
+        ? `height: auto !important; max-height: none !important; min-height: ${hasInner ? 0 : fixedHeight}px !important; overflow: visible !important;`
         : `height: ${fixedHeight}px !important; max-height: none !important; min-height: 0 !important;`}
       ${needBg ? `background-color: ${bg} !important;` : ''}
       ${cs.display === 'block' ? 'display: flow-root !important;' : ''}
-    `);
+    `;
 
+    let width = baseWidth;
+    isolate(el, targetCss(width), inner);
     await waitImages(el);
     await nextFrame();
 
-    const height = measureHeight(el);
+    // 가로 스크롤을 펼쳐 내용이 오른쪽으로 넘치면 그만큼 폭을 넓혀 다시 배치
+    if (inner?.xs.length) {
+      const need = contentWidth(el);
+      if (need > width + 1) {
+        width = need;
+        isolate(el, targetCss(width), inner);
+        await nextFrame();
+      }
+    }
+
+    const height = measureHeight(el, expand);
     if (!width || !height) throw new Error('선택한 요소의 크기가 0입니다. 다른 요소를 선택하세요.');
     pickedWidth = width;
-    return { ok: true, width, height, label: describe(el) };
+    pickedExpand = expand;
+    const debug = settings.debugLog ? debugDump(el, { width, height, baseWidth, fixedHeight, expand, hasInner }) : undefined;
+    return { ok: true, width, height, label: describe(el), debug };
+  }
+
+  // 문제 진단용: 격리 직후의 레이아웃 정보 (요소 이름·크기·CSS만, 글자 내용은 넣지 않음)
+  function debugDump(el, extra) {
+    try {
+      const name = (n) => n.tagName.toLowerCase() + (n.id ? '#' + n.id : '') +
+        (n.classList.length ? '.' + [...n.classList].slice(0, 4).join('.') : '');
+      const box = (n) => { const r = n.getBoundingClientRect(); return [r.left, r.top, r.width, r.height].map(Math.round); };
+      const P = ['display', 'position', 'width', 'height', 'min-height', 'zoom', 'transform', 'align-items', 'justify-content', 'margin', 'padding', 'overflow-x', 'overflow-y'];
+      const css = (n, pseudo) => { const cs = getComputedStyle(n, pseudo); const o = {}; for (const p of P) o[p] = cs.getPropertyValue(p); return o; };
+      const tr = el.getBoundingClientRect();
+      const anc = [];
+      for (let n = el.parentElement; n; n = n.parentElement) {
+        const b = css(n, '::before'), a = css(n, '::after');
+        anc.push({ el: name(n), box: box(n), scroll: [n.scrollWidth, n.scrollHeight], css: css(n),
+          before: b.display !== 'none' && getComputedStyle(n, '::before').content !== 'none' ? b : undefined,
+          after: a.display !== 'none' && getComputedStyle(n, '::after').content !== 'none' ? a : undefined });
+      }
+      // 화면에 보이는데 대상 바깥으로 삐져나간 요소
+      const out = [];
+      for (const n of document.querySelectorAll('body *')) {
+        if (n.closest('[' + A_HIDE + ']')) continue;
+        const r = n.getBoundingClientRect();
+        if (!r.width || !r.height) continue;
+        if (r.right > tr.right + 2 || r.bottom > tr.bottom + 2 || r.left < tr.left - 2 || r.top < tr.top - 2) {
+          out.push({ el: name(n), box: box(n), pos: getComputedStyle(n).position, w: getComputedStyle(n).width });
+          if (out.length >= 25) break;
+        }
+      }
+      // 사이트의 @page 규칙 (용지 여백·크기에 영향)
+      const pageRules = [];
+      const walk = (rules) => {
+        for (const r of rules) {
+          if (r instanceof CSSPageRule) pageRules.push(r.cssText.slice(0, 300));
+          else if (r.cssRules) walk(r.cssRules);
+        }
+      };
+      for (const sh of document.styleSheets) { try { walk(sh.cssRules); } catch {} }
+      return { extra, viewport: [innerWidth, innerHeight], dpr: devicePixelRatio,
+        frozenMedia: frozenMedia ? frozenMedia.length : null, sheets: document.styleSheets.length, pageRules,
+        target: { el: name(el), box: box(el), scroll: [el.scrollWidth, el.scrollHeight], css: css(el) },
+        children: [...el.children].slice(0, 20).map((c) => ({ el: name(c), box: box(c), css: css(c) })),
+        ancestors: anc, outside: out };
+    } catch (e) { return { error: String(e) }; }
   }
 
   // 선택한 요소를 품고 있는 바깥 프레임: iframe 요소를 안쪽 내용 크기로 늘림
-  async function prepareFrame({ childFrameId, width, height }) {
+  async function prepareFrame({ childFrameId, width, height, screenMedia = true, marginMm = 0 }) {
     hideToast();
+    pageMarginMm = Math.max(0, Number(marginMm) || 0);
+    freezeMedia(screenMedia);
     const el = findFrameEl(childFrameId);
     if (!el) throw new Error('캡처할 프레임을 페이지에서 찾지 못했습니다.');
     isolate(el, `
@@ -373,12 +528,13 @@
   async function measure() {
     if (!picked?.isConnected) return { ok: false };
     await nextFrame();
-    return { ok: true, width: pickedWidth, height: measureHeight(picked) };
+    return { ok: true, width: pickedWidth, height: measureHeight(picked, pickedExpand) };
   }
 
   function cleanup() {
     stopSelecting();
     unmark();
+    unfreezeMedia();
     if (savedScroll) window.scrollTo(savedScroll.x, savedScroll.y);
     savedScroll = null;
     picked = null;
